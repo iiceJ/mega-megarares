@@ -1,0 +1,9 @@
+.DS_Store
+build/
+.gradle/
+.idea/
+out/
+*.iml
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
