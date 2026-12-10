@@ -24,7 +24,10 @@ final class Bands
 	private float[] nx = new float[0];
 	private float[] ny = new float[0];
 	private int n;
-	private final Path2D.Float piece = new Path2D.Float();
+
+	/** Number of fade levels. Pieces at the same level are drawn together. */
+	private static final int LEVELS = 16;
+	private final Path2D.Float[] levels = new Path2D.Float[LEVELS + 1];
 
 	private static float taper(float k, float headTaper)
 	{
@@ -81,17 +84,27 @@ final class Bands
 	}
 
 	/**
-	 * One band that starts in a point at the newest end, like a tracer: it reaches its full
-	 * width once it has faded {@code headTaper} of the way (0 = no point).
+	 * Draws one band. It starts as a point and reaches full width once it has faded
+	 * {@code headTaper} of the way (0 = no point).
 	 */
 	void band(Graphics2D g, float halfWidth, float endWidth, float headTaper, Color color, float alpha)
 	{
+		if (alpha <= 0f)
+		{
+			return;
+		}
+		for (Path2D.Float level : levels)
+		{
+			if (level != null)
+			{
+				level.reset();
+			}
+		}
 		for (int i = 0; i < n - 1; i++)
 		{
 			float ka = k[i];
 			if (ka >= 1f)
 			{
-				// older points are only more faded
 				break;
 			}
 			float kb = Math.min(1f, k[i + 1]);
@@ -100,16 +113,46 @@ final class Bands
 			{
 				continue;
 			}
+			int level = Math.max(1, Math.round(a / alpha * LEVELS));
+			if (levels[level] == null)
+			{
+				levels[level] = new Path2D.Float();
+			}
+			Path2D.Float path = levels[level];
 			float wa = halfWidth * (1f + (endWidth - 1f) * ka) * taper(ka, headTaper);
 			float wb = halfWidth * (1f + (endWidth - 1f) * kb) * taper(kb, headTaper);
-			piece.reset();
-			piece.moveTo(x[i] + nx[i] * wa, y[i] + ny[i] * wa);
-			piece.lineTo(x[i + 1] + nx[i + 1] * wb, y[i + 1] + ny[i + 1] * wb);
-			piece.lineTo(x[i + 1] - nx[i + 1] * wb, y[i + 1] - ny[i + 1] * wb);
-			piece.lineTo(x[i] - nx[i] * wa, y[i] - ny[i] * wa);
-			piece.closePath();
-			g.setColor(EmberFx.withAlpha(color, a));
-			g.fill(piece);
+			float x0 = x[i] + nx[i] * wa;
+			float y0 = y[i] + ny[i] * wa;
+			float x1 = x[i + 1] + nx[i + 1] * wb;
+			float y1 = y[i + 1] + ny[i + 1] * wb;
+			float x2 = x[i + 1] - nx[i + 1] * wb;
+			float y2 = y[i + 1] - ny[i + 1] * wb;
+			float x3 = x[i] - nx[i] * wa;
+			float y3 = y[i] - ny[i] * wa;
+			// same winding for every piece, so overlaps don't leave holes
+			path.moveTo(x0, y0);
+			if ((x2 - x0) * (y3 - y1) - (y2 - y0) * (x3 - x1) >= 0f)
+			{
+				path.lineTo(x1, y1);
+				path.lineTo(x2, y2);
+				path.lineTo(x3, y3);
+			}
+			else
+			{
+				path.lineTo(x3, y3);
+				path.lineTo(x2, y2);
+				path.lineTo(x1, y1);
+			}
+			path.closePath();
+		}
+		for (int level = 1; level <= LEVELS; level++)
+		{
+			Path2D.Float path = levels[level];
+			if (path != null && path.getCurrentPoint() != null)
+			{
+				g.setColor(EmberFx.withAlpha(color, alpha * level / LEVELS));
+				g.fill(path);
+			}
 		}
 	}
 }

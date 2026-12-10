@@ -141,4 +141,15 @@ public interface MegaMegararesConfig extends Config
 	{
 		return true;
 	}
+
+	@ConfigItem(
+		keyName = "pulsingGlow",
+		name = "Pulsing glow",
+		description = "The glow slowly brightens and dims instead of staying steady",
+		position = 1
+	)
+	default boolean pulsingGlow()
+	{
+		return false;
+	}
 }

@@ -6,6 +6,7 @@ import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.event.MouseEvent;
+import java.awt.geom.Ellipse2D;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.List;
@@ -290,13 +291,24 @@ public class MegaMegararesPlugin extends Plugin
 		BufferedImage img = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
 		Graphics2D g = img.createGraphics();
 		g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-		g.setColor(new Color(60, 220, 60, 70));
-		g.fillOval(0, 0, 16, 16);
-		g.setColor(new Color(60, 220, 60));
-		g.fillOval(3, 3, 10, 10);
-		g.setColor(new Color(215, 255, 130));
-		g.fillOval(5, 5, 5, 5);
+		g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+		// three orbs: green, red and gold
+		iconOrb(g, 4.5f, 11f, new Color(90, 230, 70));
+		iconOrb(g, 11.5f, 11f, new Color(235, 60, 60));
+		iconOrb(g, 8f, 4.5f, new Color(240, 185, 60));
 		g.dispose();
 		return img;
+	}
+
+	/** One glowing orb of the sidebar icon. */
+	private static void iconOrb(Graphics2D g, float x, float y, Color c)
+	{
+		float r = 2.4f;
+		g.setColor(new Color(c.getRed(), c.getGreen(), c.getBlue(), 60));
+		g.fill(new Ellipse2D.Float(x - r * 2f, y - r * 2f, r * 4f, r * 4f));
+		g.setColor(c);
+		g.fill(new Ellipse2D.Float(x - r, y - r, r * 2f, r * 2f));
+		g.setColor(new Color(255, 255, 230));
+		g.fill(new Ellipse2D.Float(x - r * 0.45f, y - r * 0.45f, r * 0.9f, r * 0.9f));
 	}
 }

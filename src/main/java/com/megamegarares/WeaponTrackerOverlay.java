@@ -3,7 +3,6 @@ package com.megamegarares;
 import java.awt.AlphaComposite;
 import java.awt.BasicStroke;
 import java.awt.Color;
-import java.awt.Composite;
 import java.awt.Dimension;
 import java.awt.Graphics2D;
 import java.awt.Polygon;
@@ -239,7 +238,7 @@ class WeaponTrackerOverlay extends Overlay
 	// faces picked in the 3D window, as a mask over the current model
 	private boolean[] faceGlow = new boolean[0];
 
-	// effects are drawn here first so the body in front of the weapon can be cut out
+	// effects are drawn here first, so the body in front of the weapon can be cut out
 	private BufferedImage layer;
 
 	private final Line2D.Float line = new Line2D.Float();
@@ -261,6 +260,22 @@ class WeaponTrackerOverlay extends Overlay
 	/** How long a hit's sparks wait for the blade to come round in front, in seconds. */
 	private static final float HOLD_HIT = 0.6f;
 	private final Bands bands = new Bands();
+	private final LayerPainter painter = new LayerPainter();
+	// position and size of this frame's effect layer
+	private int layerX;
+	private int layerY;
+	private int layerW;
+	private int layerH;
+	// working data for the glow
+	private float blurPeak;
+	private int[] stretchX0 = new int[0];
+	private int[] stretchX1 = new int[0];
+	private float[] stretchFx = new float[0];
+	private float[] stretchA = new float[0];
+	private float[] stretchB = new float[0];
+	private int[] rowFirst = new int[0];
+	private int[] rowLast = new int[0];
+	private final int[] stretchColor = new int[256];
 
 	@Inject
 	WeaponTrackerOverlay(Client client, MegaMegararesConfig config, SetupStore setupStore, PickState pick,
@@ -271,7 +286,7 @@ class WeaponTrackerOverlay extends Overlay
 		this.setupStore = setupStore;
 		this.pick = pick;
 		this.weaponFaceFinder = weaponFaceFinder;
-		this.emberFx = new EmberFx(random);
+		this.emberFx = new EmberFx(random, painter);
 		setPosition(OverlayPosition.DYNAMIC);
 		setLayer(OverlayLayer.ABOVE_SCENE);
 	}
@@ -527,7 +542,8 @@ class WeaponTrackerOverlay extends Overlay
 		float density = active.emberAmount / 100f * BASE_EMBER_AMOUNT * intensity;
 		// the halo and the inner glow each scale this by their own strength setting
 		float glowMul = BASE_GLOW_STRENGTH * intensity;
-		float pulse = 0.8f + 0.2f * (float) Math.sin(time * TWO_PI * 0.7f);
+		// pulses between 60% and 100%, or stays at 80% when pulsing is off
+		float pulse = config.pulsingGlow() ? 0.8f + 0.2f * (float) Math.sin(time * TWO_PI * 0.7f) : 0.8f;
 
 		hasBall = n > 0;
 		if (hasBall)
@@ -825,9 +841,13 @@ class WeaponTrackerOverlay extends Overlay
 		{
 			int lw = Math.max(w, layer == null ? 0 : layer.getWidth());
 			int lh = Math.max(h, layer == null ? 0 : layer.getHeight());
-			layer = new BufferedImage(lw, lh, BufferedImage.TYPE_INT_ARGB);
+			layer = new BufferedImage(lw, lh, BufferedImage.TYPE_INT_ARGB_PRE);
 		}
 
+		layerX = bx;
+		layerY = by;
+		layerW = w;
+		layerH = h;
 		Graphics2D lg = layer.createGraphics();
 		try
 		{
@@ -839,12 +859,12 @@ class WeaponTrackerOverlay extends Overlay
 
 			if (halo)
 			{
-				drawHalo(lg, style, glowCount, model.getFaceIndices1(), model.getFaceIndices2(), model.getFaceIndices3(),
+				drawHalo(style, glowCount, model.getFaceIndices1(), model.getFaceIndices2(), model.getFaceIndices3(),
 					strength * active.glowStrength / 100f);
 			}
 			if (inner)
 			{
-				drawInnerGlow(lg, style, glowCount, model.getFaceIndices1(), model.getFaceIndices2(), model.getFaceIndices3(),
+				drawInnerGlow(style, glowCount, model.getFaceIndices1(), model.getFaceIndices2(), model.getFaceIndices3(),
 					strength * active.innerGlowStrength / 100f);
 			}
 			if (showTrail)
@@ -852,11 +872,12 @@ class WeaponTrackerOverlay extends Overlay
 				Palette trailColors = (active.trailColor != null ? Palette.fromColor(WeaponSetup.argb(active.trailColor)) : style).faded(intensity);
 				drawTrail(lg, trailColors, trailScale);
 			}
+			painter.begin(((DataBufferInt) layer.getRaster().getDataBuffer()).getData(), layer.getWidth(), bx, by, w, h);
 			drawParticles(lg, style);
 
 			if (occlude)
 			{
-				eraseBodyInFront(lg, model, bx, by, bx1, by1, ballDepth);
+				eraseBodyInFront(model, bx, by, bx1, by1, ballDepth);
 			}
 		}
 		finally
@@ -871,7 +892,7 @@ class WeaponTrackerOverlay extends Overlay
 	 * Cuts every non-weapon face of the player that is closer to the camera than the weapon
 	 * out of the effect layer, so the weapon's glow hides behind the body like the weapon does.
 	 */
-	private void eraseBodyInFront(Graphics2D lg, Model model, int bx, int by, int bx1, int by1, float depthLimit)
+	private void eraseBodyInFront(Model model, int bx, int by, int bx1, int by1, float depthLimit)
 	{
 		int[] f1 = model.getFaceIndices1();
 		int[] f2 = model.getFaceIndices2();
@@ -879,12 +900,12 @@ class WeaponTrackerOverlay extends Overlay
 		int[] lit3 = model.getFaceColors3();
 		int faceCount = model.getFaceCount();
 
-		Composite old = lg.getComposite();
-		// no anti-aliasing here, otherwise faint seams show between neighbouring faces
-		lg.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_OFF);
-		lg.setComposite(AlphaComposite.DstOut);
-		lg.setColor(Color.BLACK);
-		path.reset();
+		// clear the body's faces from the layer, without smoothing so no seams show between them
+		int[] px = ((DataBufferInt) layer.getRaster().getDataBuffer()).getData();
+		int stride = layer.getWidth();
+		int w = bx1 - bx;
+		int h = by1 - by;
+		byte[] see = model.getFaceTransparencies();
 		for (int i = 0; i < faceCount; i++)
 		{
 			// the weapon's own gems, metal and spikes never hide its glow
@@ -911,23 +932,56 @@ class WeaponTrackerOverlay extends Overlay
 			{
 				continue;
 			}
-			// all as one shape, each face turned the same way round so overlapping faces
-			// (front and back) add up instead of cancelling out into holes
-			path.moveTo(projX[a], projY[a]);
-			if ((long) (projX[b] - projX[a]) * (projY[c] - projY[a]) - (long) (projY[b] - projY[a]) * (projX[c] - projX[a]) >= 0)
+			// skip faces the game doesn't draw (facing away or fully see-through)
+			if ((long) (projY[b] - projY[a]) * (projX[c] - projX[b])
+				- (long) (projX[b] - projX[a]) * (projY[c] - projY[b]) <= 0
+				|| see != null && (see[i] & 255) >= 254)
 			{
-				path.lineTo(projX[b], projY[b]);
-				path.lineTo(projX[c], projY[c]);
+				continue;
 			}
-			else
-			{
-				path.lineTo(projX[c], projY[c]);
-				path.lineTo(projX[b], projY[b]);
-			}
-			path.closePath();
+			clearTriangle(px, stride, w, h, projX[a] - bx, projY[a] - by, projX[b] - bx, projY[b] - by,
+				projX[c] - bx, projY[c] - by);
 		}
-		lg.fill(path);
-		lg.setComposite(old);
+	}
+
+	/** Clears every pixel whose centre is inside the triangle, like a Java2D fill. */
+	private static void clearTriangle(int[] px, int stride, int w, int h, int x0, int y0, int x1, int y1, int x2, int y2)
+	{
+		int top = Math.max(0, Math.min(y0, Math.min(y1, y2)));
+		int bottom = Math.min(h - 1, Math.max(y0, Math.max(y1, y2)));
+		for (int y = top; y <= bottom; y++)
+		{
+			// centre of this row
+			float cy = y + 0.25f;
+			float lo = Float.MAX_VALUE;
+			float hi = -Float.MAX_VALUE;
+			// where the row crosses each edge
+			if ((cy >= y0) != (cy >= y1))
+			{
+				float x = x0 + (cy - y0) / (y1 - y0) * (x1 - x0);
+				lo = Math.min(lo, x);
+				hi = Math.max(hi, x);
+			}
+			if ((cy >= y1) != (cy >= y2))
+			{
+				float x = x1 + (cy - y1) / (y2 - y1) * (x2 - x1);
+				lo = Math.min(lo, x);
+				hi = Math.max(hi, x);
+			}
+			if ((cy >= y2) != (cy >= y0))
+			{
+				float x = x2 + (cy - y2) / (y0 - y2) * (x0 - x2);
+				lo = Math.min(lo, x);
+				hi = Math.max(hi, x);
+			}
+			// the pixels between the crossings
+			int from = Math.max(0, (int) Math.ceil(lo - 0.25f));
+			int to = Math.min(w, (int) Math.ceil(hi - 0.25f));
+			if (from < to)
+			{
+				Arrays.fill(px, y * stride + from, y * stride + to, 0);
+			}
+		}
 	}
 
 	/**
@@ -1134,21 +1188,19 @@ class WeaponTrackerOverlay extends Overlay
 		return Math.max(2f, 7f * pixelsPerUnit);
 	}
 
-	private void drawHalo(Graphics2D g, Palette style, int glowCount, int[] f1, int[] f2, int[] f3, float strength)
+	private void drawHalo(Palette style, int glowCount, int[] f1, int[] f2, int[] f3, float strength)
 	{
 		// wide soft light around the glowing parts, following their shape
 		Color glow = WeaponSetup.orMain(active.haloColor, style);
-		drawSoftParts(g, glow, glowCount, f1, f2, f3, haloBlur(), 0.3f * strength);
+		drawSoftParts(glow, glowCount, f1, f2, f3, haloBlur(), 0.3f * strength, 0f);
 	}
 
 	/**
-	 * Draws the glowing faces at low resolution, blurs them and lays the result on the effect
-	 * layer, so the light comes from the parts themselves: separate parts (a blade and a lamp)
-	 * each glow where they are. {@code blur} is the spread in screen pixels. The glow is as
-	 * bright at its brightest whether the parts are a few small gems or a whole blade.
+	 * Draws the glowing faces small, blurs them and lays the result on the effect layer.
+	 * {@code blur} is the spread in pixels. {@code faces} also lights the faces themselves (0 for none).
 	 */
-	private void drawSoftParts(Graphics2D g, Color color, int glowCount, int[] f1, int[] f2, int[] f3,
-		float blur, float alpha)
+	private void drawSoftParts(Color color, int glowCount, int[] f1, int[] f2, int[] f3,
+		float blur, float alpha, float faces)
 	{
 		if (glowCount == 0 || alpha <= 0f)
 		{
@@ -1198,27 +1250,40 @@ class WeaponTrackerOverlay extends Overlay
 		}
 
 		int[] px = ((DataBufferInt) blurImage.getRaster().getDataBuffer()).getData();
-		blur(px, blurImage.getWidth(), w, h, gaussian(r, sigma), color);
-
-		Composite oldComposite = g.getComposite();
-		Object oldInterpolation = g.getRenderingHint(RenderingHints.KEY_INTERPOLATION);
-		g.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, Math.min(1f, alpha)));
-		g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-		g.drawImage(blurImage, ox, oy, Math.round(ox + w * down), Math.round(oy + h * down), 0, 0, w, h, null);
-		g.setComposite(oldComposite);
-		if (oldInterpolation != null)
+		blur(px, blurImage.getWidth(), w, h, gaussian(r, sigma));
+		if (blurPeak <= 0.5f)
 		{
-			g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, oldInterpolation);
+			return;
 		}
+		float k = Math.min(1f, alpha) / blurPeak;
+		if (faces > 0f)
+		{
+			// add the lit faces on top of the soft light
+			int stride = blurImage.getWidth();
+			float[] out = blurOut;
+			for (int y = 0; y < h; y++)
+			{
+				for (int x = 0, at = y * w, in = y * stride; x < w; x++, at++, in++)
+				{
+					int m = px[in] >>> 24;
+					float soft = out[at] * k;
+					if (m == 0)
+					{
+						out[at] = soft;
+						continue;
+					}
+					float face = m * (faces / 255f);
+					out[at] = soft + face - soft * face;
+				}
+			}
+			k = 1f;
+		}
+		blendStretched(ox - layerX, oy - layerY, Math.round(ox + w * down) - ox, Math.round(oy + h * down) - oy,
+			w, h, k, color);
 	}
 
-	/**
-	 * Blurs the shape in the top-left w x h pixels in place (across, then down) and colours it
-	 * {@code color}. Only the opacity is blurred: the shape is one colour, so that's all there is.
-	 * The result is scaled so its brightest pixel is fully opaque: blurring spreads small parts
-	 * thin, and the glow should not fade just because the parts are small.
-	 */
-	private void blur(int[] px, int stride, int w, int h, float[] k, Color color)
+	/** Blurs the shape's opacity into blurOut and keeps its brightest value in blurPeak. */
+	private void blur(int[] px, int stride, int w, int h, float[] k)
 	{
 		int r = k.length / 2;
 		int n = w * h;
@@ -1262,19 +1327,139 @@ class WeaponTrackerOverlay extends Overlay
 				peak = Math.max(peak, a);
 			}
 		}
-		// back into the pixels, brightest point at full strength, premultiplied by the colour
-		float gain = peak > 0.5f ? 255f / peak : 0f;
+		blurPeak = peak;
+	}
+
+	/** Stretches the blurred glow over the effect layer in one colour, skipping empty parts. */
+	private void blendStretched(int dx, int dy, int dw, int dh, int w, int h, float k, Color color)
+	{
+		int i0 = Math.max(0, -dx);
+		int i1 = Math.min(dw, layerW - dx);
+		int j0 = Math.max(0, -dy);
+		int j1 = Math.min(dh, layerH - dy);
+		if (i0 >= i1 || j0 >= j1)
+		{
+			return;
+		}
+		int[] dst = ((DataBufferInt) layer.getRaster().getDataBuffer()).getData();
+		int stride = layer.getWidth();
+		float[] src = blurOut;
+		if (stretchX0.length < dw)
+		{
+			stretchX0 = new int[dw];
+			stretchX1 = new int[dw];
+			stretchFx = new float[dw];
+			stretchA = new float[dw];
+			stretchB = new float[dw];
+		}
+		if (rowFirst.length < h)
+		{
+			rowFirst = new int[h];
+			rowLast = new int[h];
+		}
+		// the part of each row that has something to show
+		float visible = 0.5f / 255f / k;
+		for (int y = 0; y < h; y++)
+		{
+			int first = w;
+			int last = -1;
+			for (int x = 0, at = y * w; x < w; x++, at++)
+			{
+				if (src[at] >= visible)
+				{
+					if (first == w)
+					{
+						first = x;
+					}
+					last = x;
+				}
+			}
+			rowFirst[y] = first;
+			rowLast[y] = last;
+		}
+		float sx = (float) w / dw;
+		float sy = (float) h / dh;
+		for (int i = i0; i < i1; i++)
+		{
+			float fx = clamp((i + 0.5f) * sx - 0.5f, 0f, w - 1);
+			int ix = (int) fx;
+			stretchX0[i] = ix;
+			stretchX1[i] = Math.min(ix + 1, w - 1);
+			stretchFx[i] = fx - ix;
+		}
+		// the colour at every opacity
 		int cr = color.getRed();
 		int cg = color.getGreen();
 		int cb = color.getBlue();
-		for (int y = 0; y < h; y++)
+		for (int sa = 0; sa < 256; sa++)
 		{
-			for (int x = 0; x < w; x++)
+			stretchColor[sa] = sa << 24 | div255(cr * sa) << 16 | div255(cg * sa) << 8 | div255(cb * sa);
+		}
+		int rowA = -1;
+		int rowB = -1;
+		int lo = 0;
+		int hi = -1;
+		for (int j = j0; j < j1; j++)
+		{
+			float fy = clamp((j + 0.5f) * sy - 0.5f, 0f, h - 1);
+			int iy = (int) fy;
+			int iy2 = Math.min(iy + 1, h - 1);
+			float u = fy - iy;
+			if (iy != rowA || iy2 != rowB)
 			{
-				int ia = Math.min(255, Math.round(out[y * w + x] * gain));
-				px[y * stride + x] = ia << 24 | (ia * cr / 255) << 16 | (ia * cg / 255) << 8 | ia * cb / 255;
+				// next pair of rows: stretch both across
+				rowA = iy;
+				rowB = iy2;
+				int from = Math.min(rowFirst[iy], rowFirst[iy2]);
+				int to = Math.max(rowLast[iy], rowLast[iy2]);
+				if (to < 0)
+				{
+					lo = 0;
+					hi = -1;
+					continue;
+				}
+				lo = Math.max(i0, (int) ((from - 0.5f) / sx - 0.5f));
+				hi = Math.min(i1 - 1, (int) Math.ceil((to + 1.5f) / sx - 0.5f));
+				int ra = iy * w;
+				int rb = iy2 * w;
+				for (int i = lo; i <= hi; i++)
+				{
+					int xa = stretchX0[i];
+					int xb = stretchX1[i];
+					float t = stretchFx[i];
+					stretchA[i] = (src[ra + xa] + (src[ra + xb] - src[ra + xa]) * t) * k;
+					stretchB[i] = (src[rb + xa] + (src[rb + xb] - src[rb + xa]) * t) * k;
+				}
+			}
+			int row = (dy + j) * stride + dx;
+			for (int i = lo; i <= hi; i++)
+			{
+				float a = stretchA[i] + (stretchB[i] - stretchA[i]) * u;
+				if (a < 0.5f / 255f)
+				{
+					continue;
+				}
+				int sa = a >= 1f ? 255 : (int) (a * 255f + 0.5f);
+				int d = dst[row + i];
+				if (d == 0)
+				{
+					dst[row + i] = stretchColor[sa];
+					continue;
+				}
+				// blend over what's there, two channels at a time
+				int keep = 255 - sa;
+				int rbp = (d & 0xFF00FF) * keep + 0x800080;
+				rbp = (rbp + (rbp >>> 8 & 0xFF00FF)) >>> 8 & 0xFF00FF;
+				int ag = (d >>> 8 & 0xFF00FF) * keep + 0x800080;
+				ag = ag + (ag >>> 8 & 0xFF00FF) & 0xFF00FF00;
+				dst[row + i] = stretchColor[sa] + (ag | rbp);
 			}
 		}
+	}
+
+	private static int div255(int v)
+	{
+		return LayerPainter.div255(v);
 	}
 
 	/** A gaussian blur kernel reaching {@code r} pixels each way, adding up to 1. */
@@ -1294,29 +1479,12 @@ class WeaponTrackerOverlay extends Overlay
 		return k;
 	}
 
-	private void drawInnerGlow(Graphics2D g, Palette style, int glowCount, int[] f1, int[] f2, int[] f3, float strength)
+	private void drawInnerGlow(Palette style, int glowCount, int[] f1, int[] f2, int[] f3, float strength)
 	{
 		Color color = WeaponSetup.orMain(active.innerGlowColor, style);
-
-		// soft light hugging the glowing parts, so each one glows where it is
-		drawSoftParts(g, color, glowCount, f1, f2, f3, innerBlur(), 0.4f * strength);
-
-		// and the faces themselves lit a little (overlapping ones add up), so it looks lit from within
-		g.setColor(withAlpha(color, 0.2f * strength));
-		for (int k = 0; k < glowCount; k++)
-		{
-			int i = glowFaces[k];
-			triangle.reset();
-			addPoint(f1[i]);
-			addPoint(f2[i]);
-			addPoint(f3[i]);
-			g.fill(triangle);
-		}
-	}
-
-	private void addPoint(int v)
-	{
-		triangle.addPoint(Math.round(projX[v]), Math.round(projY[v]));
+		// soft light around the glowing parts, with the faces themselves lit a little
+		float once = Math.min(1f, 0.2f * strength);
+		drawSoftParts(color, glowCount, f1, f2, f3, innerBlur(), 0.4f * strength, 1f - (1f - once) * (1f - once));
 	}
 
 	private void spawnEmbers(float radius, float scale, float vx, float vy, float dt, float density, float groundBelow)
@@ -2230,7 +2398,6 @@ class WeaponTrackerOverlay extends Overlay
 	{
 		// sparks can have their own colour; the glow around them and their bright streak come from it
 		Palette sparkColors = active.sparkColor != null ? Palette.fromColor(WeaponSetup.argb(active.sparkColor)) : style;
-		Stroke oldStroke = g.getStroke();
 		for (Particle p : particles)
 		{
 			if (!p.visible)
@@ -2244,15 +2411,9 @@ class WeaponTrackerOverlay extends Overlay
 			}
 			// spark: short glowing streak along its motion
 			float f = p.life / p.maxLife;
-			line.setLine(p.sx, p.sy, p.tx, p.ty);
-			g.setStroke(new BasicStroke(3f * p.ds, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-			g.setColor(withAlpha(sparkColors.getGlow(), 0.35f * f));
-			g.draw(line);
-			g.setStroke(new BasicStroke(1.2f * p.ds, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-			g.setColor(withAlpha(sparkColors.getSpark(), f));
-			g.draw(line);
+			painter.line(p.sx, p.sy, p.tx, p.ty, 3f * p.ds, sparkColors.getGlow(), 0.35f * f);
+			painter.line(p.sx, p.sy, p.tx, p.ty, 1.2f * p.ds, sparkColors.getSpark(), f);
 		}
-		g.setStroke(oldStroke);
 	}
 
 	/** The weapon's trail strength setting: 1 is the tuned look (higher can't pass fully solid). */
@@ -2658,7 +2819,7 @@ class WeaponTrackerOverlay extends Overlay
 		if (layer == null || layer.getWidth() < w || layer.getHeight() < h)
 		{
 			layer = new BufferedImage(Math.max(w, layer == null ? 0 : layer.getWidth()),
-				Math.max(h, layer == null ? 0 : layer.getHeight()), BufferedImage.TYPE_INT_ARGB);
+				Math.max(h, layer == null ? 0 : layer.getHeight()), BufferedImage.TYPE_INT_ARGB_PRE);
 		}
 
 		Color hoverFill = new Color(255, 220, 80, 110);
@@ -2696,7 +2857,7 @@ class WeaponTrackerOverlay extends Overlay
 				lg.setColor(isHovered ? hoverFill : glowFill);
 				lg.fill(triangle);
 			}
-			eraseBodyInFront(lg, model, bx, by, bx1, by1, weaponDepth);
+			eraseBodyInFront(model, bx, by, bx1, by1, weaponDepth);
 		}
 		finally
 		{

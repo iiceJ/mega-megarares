@@ -5,7 +5,6 @@ import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.Stroke;
 import java.awt.geom.Ellipse2D;
-import java.awt.geom.Line2D;
 import java.util.Random;
 
 /**
@@ -21,11 +20,13 @@ final class EmberFx
 
 	private final Random random;
 	private final Ellipse2D.Float ellipse = new Ellipse2D.Float();
-	private final Line2D.Float line = new Line2D.Float();
+	/** Draws the particles into the effect layer. */
+	private final LayerPainter painter;
 
-	EmberFx(Random random)
+	EmberFx(Random random, LayerPainter painter)
 	{
 		this.random = random;
+		this.painter = painter;
 	}
 
 	Particle spawn(EmberDesign design, float cx, float cy, float radius, float scale, float vx, float vy, float groundY)
@@ -166,13 +167,13 @@ final class EmberFx
 		switch (p.design)
 		{
 			case CINDERS:
-				drawCinder(g, p, style, time, f, fadeIn);
+				drawCinder(p, style, time, f, fadeIn);
 				break;
 			case WISPS:
-				drawWisp(g, p, style, f * fadeIn);
+				drawWisp(p, style, f * fadeIn);
 				break;
 			case FIREFLIES:
-				drawFirefly(g, p, style, time, f, fadeIn);
+				drawFirefly(p, style, time, f, fadeIn);
 				break;
 			case DRIPS:
 			default:
@@ -182,14 +183,14 @@ final class EmberFx
 				}
 				else
 				{
-					drawDrip(g, p, style, fadeIn * Math.min(1f, f * 4f));
+					drawDrip(p, style, fadeIn * Math.min(1f, f * 4f));
 				}
 				break;
 		}
 		g.setStroke(old);
 	}
 
-	private void drawCinder(Graphics2D g, Particle p, Palette style, float time, float f, float fadeIn)
+	private void drawCinder(Particle p, Palette style, float time, float f, float fadeIn)
 	{
 		// white-hot, then the spark colour, then cooling to a dark ember
 		float age = 1f - f;
@@ -201,16 +202,11 @@ final class EmberFx
 		float a = fadeIn * Math.min(1f, f * 1.5f) * flicker;
 
 		// stretched along its motion, like a streak on a long exposure
-		line.setLine(p.sx, p.sy, p.tx, p.ty);
-		g.setStroke(new BasicStroke(p.ds * 3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-		g.setColor(withAlpha(style.getGlow(), 0.12f * a));
-		g.draw(line);
-		g.setStroke(new BasicStroke(p.ds, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-		g.setColor(withAlpha(c, a));
-		g.draw(line);
+		painter.line(p.sx, p.sy, p.tx, p.ty, p.ds * 3f, style.getGlow(), 0.12f * a);
+		painter.line(p.sx, p.sy, p.tx, p.ty, p.ds, c, a);
 	}
 
-	private void drawWisp(Graphics2D g, Particle p, Palette style, float a)
+	private void drawWisp(Particle p, Palette style, float a)
 	{
 		// tapered ribbon through the recent positions, thick and bright at the head
 		float prevX = p.sx;
@@ -220,19 +216,14 @@ final class EmberFx
 			float x = p.histS[i * 2];
 			float y = p.histS[i * 2 + 1];
 			float k = (float) i / WISP_POINTS;
-			line.setLine(prevX, prevY, x, y);
-			g.setStroke(new BasicStroke(p.ds * 1.6f * (1f - k) + 0.3f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-			g.setColor(withAlpha(style.getGlow(), 0.45f * a * (1f - k)));
-			g.draw(line);
-			g.setStroke(new BasicStroke(p.ds * 0.5f * (1f - k) + 0.2f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-			g.setColor(withAlpha(style.getCore(), 0.35f * a * (1f - k)));
-			g.draw(line);
+			painter.line(prevX, prevY, x, y, p.ds * 1.6f * (1f - k) + 0.3f, style.getGlow(), 0.45f * a * (1f - k));
+			painter.line(prevX, prevY, x, y, p.ds * 0.5f * (1f - k) + 0.2f, style.getCore(), 0.35f * a * (1f - k));
 			prevX = x;
 			prevY = y;
 		}
 	}
 
-	private void drawFirefly(Graphics2D g, Particle p, Palette style, float time, float f, float fadeIn)
+	private void drawFirefly(Particle p, Palette style, float time, float f, float fadeIn)
 	{
 		// mostly dim, with irregular bright blinks
 		float blink = (float) Math.sin(time * p.freq + p.seed * 7f);
@@ -243,34 +234,17 @@ final class EmberFx
 
 		// a blink swells into a soft glow around a tiny bright point
 		float halo = p.ds * (2f + 3f * b);
-		ellipse.setFrame(p.sx - halo / 2, p.sy - halo / 2, halo, halo);
-		g.setColor(withAlpha(style.getGlow(), 0.22f * a));
-		g.fill(ellipse);
-		float mid = p.ds * 1.6f;
-		ellipse.setFrame(p.sx - mid / 2, p.sy - mid / 2, mid, mid);
-		g.setColor(withAlpha(style.getGlow(), 0.45f * a));
-		g.fill(ellipse);
-		float dot = Math.max(1f, p.ds);
-		ellipse.setFrame(p.sx - dot / 2, p.sy - dot / 2, dot, dot);
-		g.setColor(withAlpha(style.getCore(), a));
-		g.fill(ellipse);
+		painter.dot(p.sx, p.sy, halo, style.getGlow(), 0.22f * a);
+		painter.dot(p.sx, p.sy, p.ds * 1.6f, style.getGlow(), 0.45f * a);
+		painter.dot(p.sx, p.sy, Math.max(1f, p.ds), style.getCore(), a);
 	}
 
-	private void drawDrip(Graphics2D g, Particle p, Palette style, float a)
+	private void drawDrip(Particle p, Palette style, float a)
 	{
 		// teardrop: heavy round head, thin tail stretched by its fall
-		line.setLine(p.sx, p.sy, p.tx, p.ty);
-		g.setStroke(new BasicStroke(p.ds * 0.6f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
-		g.setColor(withAlpha(style.getGlow(), 0.7f * a));
-		g.draw(line);
-		float d = p.ds * 1.1f;
-		ellipse.setFrame(p.sx - d / 2, p.sy - d / 2, d, d);
-		g.setColor(withAlpha(style.getGlow(), a));
-		g.fill(ellipse);
-		float h = p.ds * 0.35f;
-		ellipse.setFrame(p.sx - p.ds * 0.2f - h / 2, p.sy - p.ds * 0.2f - h / 2, h, h);
-		g.setColor(withAlpha(style.getCore(), a));
-		g.fill(ellipse);
+		painter.line(p.sx, p.sy, p.tx, p.ty, p.ds * 0.6f, style.getGlow(), 0.7f * a);
+		painter.dot(p.sx, p.sy, p.ds * 1.1f, style.getGlow(), a);
+		painter.dot(p.sx - p.ds * 0.2f, p.sy - p.ds * 0.2f, p.ds * 0.35f, style.getCore(), a);
 	}
 
 	private void drawSplash(Graphics2D g, Particle p, Palette style, float t)
